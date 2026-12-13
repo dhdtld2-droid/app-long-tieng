@@ -291,14 +291,18 @@ Câu cần dịch: ${JSON.stringify(items)}`;
 
 // ---------- voices ----------
 const synth=window.speechSynthesis;
+// APK (Capacitor): dùng bộ đọc giọng nói của Android
+const CAP=window.Capacitor,NATIVE=!!(CAP&&CAP.isNativePlatform&&CAP.isNativePlatform());
+const nativeTTS=NATIVE?(()=>{const P=(CAP.Plugins&&CAP.Plugins.TextToSpeech)||CAP.registerPlugin('TextToSpeech');return{native:true,speak:(text,{rate})=>P.speak({text,lang:LANGS[lang].bcp,rate,pitch:1,volume:1,category:'playback'}),stop:()=>P.stop()}})():null;
+const ttsName=()=>tts&&tts.native?'Giọng Android':'Giọng Claude (AI)';
 function voiceFor(){if(!synth)return null;const vs=synth.getVoices(),b=LANGS[lang].bcp;return vs.find(v=>v.lang.replace('_','-')===b)||vs.find(v=>v.lang.toLowerCase().startsWith(lang))}
 function fillEngines(){
   const sel=$('engine'),prev=sel.value,v=voiceFor(),o=[];
   if(v)o.push(`<option value="dev">Giọng máy: ${esc(v.name)}</option>`);
-  if(tts)o.push(`<option value="claude">Giọng Claude (AI)</option>`);
+  if(tts)o.push(`<option value="claude">${ttsName()}</option>`);
   if(!o.length)o.push(`<option value="none">Chưa có giọng ${esc(LANGS[lang].name)} trên máy</option>`);
   sel.innerHTML=o.join('');if([...sel.options].some(x=>x.value===prev))sel.value=prev;
-  show($('vMsg'),!v?`Điện thoại chưa có giọng đọc ${LANGS[lang].name}. ${tts?'Đang dùng giọng Claude. ':''}Có thể cài thêm trong Cài đặt → Chuyển văn bản thành giọng nói (Google TTS) → tải dữ liệu ${LANGS[lang].name}.`:'');
+  show($('vMsg'),!v?`Điện thoại chưa có giọng đọc ${LANGS[lang].name}. ${tts?'Đang dùng '+ttsName()+'. ':''}Có thể cài thêm trong Cài đặt → Chuyển văn bản thành giọng nói (Google TTS) → tải dữ liệu ${LANGS[lang].name}.`:'');
 }
 if(synth){synth.onvoiceschanged=fillEngines}
 
@@ -390,7 +394,7 @@ $('test').addEventListener('click',()=>{const t={vi:'Xin chào, đây là giọn
 // ---------- start ----------
 $('raw').value=SAMPLE;load(SAMPLE);fillEngines();
 (async()=>{try{sample=await claude.use('sample')}catch{}if(!sample)$('trDesc').textContent='Dịch AI chưa khả dụng ở chế độ xem này – hãy dùng phụ đề đã dịch sẵn.'})();
-(async()=>{try{tts=await claude.use('tts')}catch{}fillEngines()})();
+(async()=>{if(nativeTTS){tts=nativeTTS;fillEngines();return}try{tts=await claude.use('tts')}catch{}fillEngines()})();
 }
 </script>
 </body>
