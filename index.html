@@ -129,6 +129,7 @@ details summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;alig
    <button class="btn" id="paste">Dán</button>
   </div>
   <div class="msg hidden" id="urlMsg"></div>
+  <div class="note hidden" id="dbg"></div>
  </section>
 
  <section class="step">
@@ -219,6 +220,7 @@ let sample=null,tts=null;
 const vid=$('vid');
 let hasVid=false,playing=false,clock=0,last=0,dur=20;
 let isYT=false,ytP=null,ytReady=false;
+let lastT=0,ytHoldUntil=0,ytPauseUntil=0,dbgAt=0,ytErr='',ttsErr='';
 let spoken=new Set(),speaking=false,waitHold=false,curIdx=-1;
 const opt={dub:true,sub:true,wait:false};
 
@@ -301,8 +303,10 @@ const ttsName=()=>tts&&tts.native?'Giọng Android':'Giọng Claude (AI)';
 function voiceFor(){if(!synth)return null;const vs=synth.getVoices(),b=LANGS[lang].bcp;return vs.find(v=>v.lang.replace('_','-')===b)||vs.find(v=>v.lang.toLowerCase().startsWith(lang))}
 function fillEngines(){
   const sel=$('engine'),prev=sel.value,v=voiceFor(),o=[];
+  const ct=tts?`<option value="claude">${ttsName()}</option>`:'';
+  if(tts&&tts.native)o.push(ct);
   if(v)o.push(`<option value="dev">Giọng máy: ${esc(v.name)}</option>`);
-  if(tts)o.push(`<option value="claude">${ttsName()}</option>`);
+  if(tts&&!tts.native)o.push(ct);
   if(!o.length)o.push(`<option value="none">Chưa có giọng ${esc(LANGS[lang].name)} trên máy</option>`);
   sel.innerHTML=o.join('');if([...sel.options].some(x=>x.value===prev))sel.value=prev;
   show($('vMsg'),!v?`Điện thoại chưa có giọng đọc ${LANGS[lang].name}. ${tts?'Đang dùng '+ttsName()+'. ':''}Có thể cài thêm trong Cài đặt → Chuyển văn bản thành giọng nói (Google TTS) → tải dữ liệu ${LANGS[lang].name}.`:'');
@@ -319,7 +323,7 @@ function speakDub(text,slot){
     synth.cancel();const u=new SpeechSynthesisUtterance(text);const v=voiceFor();
     if(v){u.voice=v;u.lang=v.lang}u.rate=rate;u.onend=end;u.onerror=end;synth.speak(u);
   }else if(eng==='claude'&&tts){
-    tts.speak(text,{rate}).then(end,end);
+    tts.speak(text,{rate}).then(()=>{ttsErr='';end()},e=>{ttsErr=(e&&e.message)||String(e);end()});
   }else end();
 }
 function stopDub(){try{synth&&synth.cancel()}catch{}try{tts&&tts.stop()}catch{}speaking=false;duckOff()}
@@ -328,18 +332,34 @@ function duckOff(){if(isYT){ytReady&&ytP.setVolume(100)}else if(hasVid)vid.volum
 
 // ---------- playback ----------
 const now=()=>isYT?(ytReady?ytP.getCurrentTime()||0:0):hasVid?vid.currentTime:clock;
-const total=()=>isYT?(ytReady?ytP.getDuration()||0:0):hasVid?(vid.duration||0):dur;
+const total=()=>isYT?((ytReady?ytP.getDuration()||0:0)||(cues.length?cues[cues.length-1].e:0)):hasVid?(vid.duration||0):dur;
 const media=()=>isYT||hasVid;
 function mPlay(){if(isYT){ytReady&&ytP.playVideo()}else if(hasVid)vid.play().catch(()=>{})}
 function mPause(){if(isYT){ytReady&&ytP.pauseVideo()}else if(hasVid)vid.pause()}
 function setIcons(){$('icPlay').classList.toggle('hidden',playing);$('icPause').classList.toggle('hidden',!playing);$('play').setAttribute('aria-label',playing?'Tạm dừng':'Phát')}
-function play(){mPlay();playing=true;last=performance.now();setIcons();status('Đang phát')}
-function pause(){mPause();playing=false;setIcons();stopDub();status('Tạm dừng')}
+function play(){mPlay();if(isYT){ytHoldUntil=performance.now()+1500;setTimeout(()=>{if(isYT&&ytReady&&ytP.getPlayerState()!==1&&ytP.getPlayerState()!==3)show($('urlMsg'),'Video chưa chạy – hãy bấm ▶ ngay trên khung video YouTube (Android cần chạm trực tiếp vào video).')},1800);return}playing=true;last=performance.now();setIcons();status('Đang phát')}
+function pause(){mPause();if(isYT)ytPauseUntil=performance.now()+1200;playing=false;setIcons();stopDub();status('Tạm dừng')}
 function hold(){mPause();waitHold=true}
-function resume(){if(playing){mPlay();last=performance.now()}}
+function resume(){ytHoldUntil=performance.now()+2000;if(playing){mPlay();last=performance.now()}}
 function seekTo(t){stopDub();waitHold=false;if(isYT){ytReady&&ytP.seekTo(t,true)}else if(hasVid)vid.currentTime=t;else clock=t;spoken=new Set(cues.map((c,i)=>c.s<t-.05?i:-1).filter(i=>i>=0));tick(true)}
 
+function ytPoll(){
+  if(!isYT||!ytP||typeof ytP.getPlayerState!=='function')return;
+  if(!ytReady)ytReady=true;
+  const YS={'-1':'chưa bắt đầu','0':'kết thúc','1':'đang phát','2':'tạm dừng','3':'đang tải','5':'sẵn sàng'};
+  const st=ytP.getPlayerState(),n=performance.now();let p=playing;
+  if(st===1)p=true;else if(st!==3)p=false;
+  if(p&&n<ytPauseUntil)p=false;
+  if(!p&&n<ytHoldUntil)p=playing;
+  if(waitHold)p=playing;
+  if(p!==playing){playing=p;last=n;setIcons();if(!p)stopDub();status(p?'Đang phát':'Tạm dừng')}
+  const t=ytP.getCurrentTime()||0;
+  if(Math.abs(t-lastT)>2.5||t<lastT-.6){stopDub();spoken=new Set(cues.map((c,i)=>c.s<t-.05?i:-1).filter(i=>i>=0))}
+  lastT=t;
+  if(n-dbgAt>700){dbgAt=n;show($('dbg'),`YouTube: ${YS[st]||st} · ${fmt(t)} · ${cues.length} câu lời thoại${speaking?' · đang đọc':''}${ttsErr?' · lỗi giọng đọc: '+ttsErr:''}${ytErr?' · '+ytErr:''}`)}
+}
 function tick(force){
+  ytPoll();
   if(playing&&!media()&&!waitHold){const n=performance.now();clock+=(n-last)/1000;last=n;if(clock>=dur){clock=dur;pause()}}
   else last=performance.now();
   const t=now(),T=total(),lead=+$('lead').value;
@@ -399,20 +419,20 @@ function loadYTApi(){
   });
   return ytApi;
 }
-function closeYT(){if(ytP){try{ytP.destroy()}catch{}ytP=null}$('ytbox').innerHTML='<div id="yt" style="width:100%;height:100%"></div>';$('ytbox').classList.add('hidden');isYT=false;ytReady=false}
+function closeYT(){if(ytP){try{ytP.destroy()}catch{}ytP=null}$('ytbox').innerHTML='<div id="yt" style="width:100%;height:100%"></div>';$('ytbox').classList.add('hidden');isYT=false;ytReady=false;show($('dbg'),'')}
 async function openYT(id){
   pause();closeYT();hasVid=false;vid.removeAttribute('src');vid.classList.add('hidden');
   $('ph').classList.add('hidden');$('ytbox').classList.remove('hidden');isYT=true;
   show($('urlMsg'),'Đang mở video YouTube…');status('Đang mở YouTube');
   try{await loadYTApi()}catch(e){show($('urlMsg'),e.message);return}
-  ytP=new YT.Player('yt',{videoId:id,playerVars:{playsinline:1,rel:0,modestbranding:1,cc_load_policy:0,origin:location.origin},
+  ytP=new YT.Player('yt',{videoId:id,playerVars:{playsinline:1,rel:0,modestbranding:1,controls:1,cc_load_policy:0,origin:location.origin},
     events:{
       onReady:()=>{ytReady=true;tick(true)},
       onStateChange:e=>{const S=YT.PlayerState;
         if(e.data===S.PLAYING&&!playing){playing=true;last=performance.now();setIcons();status('Đang phát')}
         else if(e.data===S.PAUSED&&playing&&!waitHold){playing=false;setIcons();stopDub();status('Tạm dừng')}
         else if(e.data===S.ENDED){playing=false;setIcons();stopDub()}},
-      onError:e=>show($('urlMsg'),'YouTube không cho phát video này trong app (mã lỗi '+e.data+'). Chủ kênh có thể đã chặn nhúng – hãy thử video khác hoặc tải video về máy.')}});
+      onError:e=>{ytErr='mã lỗi '+e.data;show($('urlMsg'),'YouTube không cho phát video này trong app (mã lỗi '+e.data+'). Chủ kênh có thể đã chặn nhúng – hãy thử video khác hoặc tải video về máy.')}}});
   autoCaptions(id);
 }
 
@@ -482,7 +502,7 @@ async function autoCaptions(id){
         $('raw').value='';$('cueInfo').textContent=`Đã lấy ${cues.length} câu lời thoại ${same?'':'(YouTube tự dịch) '}sang ${LANGS[lang].name}.`;
         if(opt.sub){opt.sub=false;$('tSub').setAttribute('aria-pressed','false');$('tSub').textContent='Phụ đề: Tắt'}
         render();{const t=now();spoken=new Set(cues.map((c,i)=>c.s<t-.05?i:-1).filter(i=>i>=0))}tick(true);
-        show($('urlMsg'),`Sẵn sàng: bấm ▶ để xem với lồng tiếng ${LANGS[lang].name}.`);status('Sẵn sàng lồng tiếng');
+        show($('urlMsg'),`Sẵn sàng: bấm ▶ ngay trên khung video YouTube để xem với lồng tiếng ${LANGS[lang].name}.`);status('Sẵn sàng lồng tiếng');
         return;
       }
     }
