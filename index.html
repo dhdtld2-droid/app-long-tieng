@@ -344,7 +344,11 @@ function resume(){ytHoldUntil=performance.now()+2000;if(playing){mPlay();last=pe
 function seekTo(t){stopDub();waitHold=false;if(isYT){ytReady&&ytP.seekTo(t,true)}else if(hasVid)vid.currentTime=t;else clock=t;spoken=new Set(cues.map((c,i)=>c.s<t-.05?i:-1).filter(i=>i>=0));tick(true)}
 
 function ytPoll(){
-  if(!isYT||!ytP||typeof ytP.getPlayerState!=='function')return;
+  if(!isYT||!ytP)return;
+  if(!ytP.__shim&&!apiOk()){
+    if(ytInfo.at)ytShim();
+    else{const n0=performance.now();if(n0-dbgAt>700){dbgAt=n0;show($('dbg'),'YouTube: đang kết nối trình phát… (bấm ▶ trên khung video)'+(lastErr?' · lỗi: '+lastErr:''))}return}
+  }
   if(!ytReady)ytReady=true;
   const YS={'-1':'chưa bắt đầu','0':'kết thúc','1':'đang phát','2':'tạm dừng','3':'đang tải','5':'sẵn sàng'};
   const st=ytP.getPlayerState(),n=performance.now();let p=playing;
@@ -356,7 +360,7 @@ function ytPoll(){
   const t=ytP.getCurrentTime()||0;
   if(Math.abs(t-lastT)>2.5||t<lastT-.6){stopDub();spoken=new Set(cues.map((c,i)=>c.s<t-.05?i:-1).filter(i=>i>=0))}
   lastT=t;
-  if(n-dbgAt>700){dbgAt=n;show($('dbg'),`YouTube: ${YS[st]||st} · ${fmt(t)} · ${cues.length} câu lời thoại${speaking?' · đang đọc':''}${ttsErr?' · lỗi giọng đọc: '+ttsErr:''}${ytErr?' · '+ytErr:''}`)}
+  if(n-dbgAt>700){dbgAt=n;show($('dbg'),`YouTube: ${YS[st]||st} · ${fmt(t)} · ${cues.length} câu lời thoại${speaking?' · đang đọc':''}${ttsErr?' · lỗi giọng đọc: '+ttsErr:''}${ytErr?' · '+ytErr:''}${ytP.__shim?' · chế độ dự phòng':''}${lastErr?' · lỗi: '+lastErr:''}`)}
 }
 function tick(force){
   ytPoll();
@@ -385,7 +389,33 @@ $('seek').addEventListener('change',()=>{seeking=false;seekTo(+$('seek').value)}
 $('play').addEventListener('click',()=>{playing?pause():(now()>=total()-.1&&seekTo(0),play())});
 vid.addEventListener('ended',()=>{playing=false;setIcons();stopDub()});
 vid.addEventListener('loadedmetadata',()=>tick(true));
-(function loop(){tick();requestAnimationFrame(loop)})();
+let lastErr='';window.addEventListener('error',e=>{lastErr=(e.message||'')+''});
+// Dự phòng: tự nói chuyện với khung YouTube khi API chưa sẵn sàng trong WebView
+const ytInfo={st:-1,t:0,at:0,d:0};
+window.addEventListener('message',e=>{
+  if(!/youtube(-nocookie)?\.com$/.test((e.origin||'').replace(/^https?:\/\//,'').replace(/^www\./,'')))return;
+  let d=e.data;if(typeof d==='string'){try{d=JSON.parse(d)}catch{return}}
+  if(!d||typeof d!=='object')return;
+  const inf=d.info;if(d.event==='onStateChange'&&typeof inf==='number'){ytInfo.st=inf;return}
+  if(!inf||typeof inf!=='object')return;
+  if(inf.playerState!=null)ytInfo.st=inf.playerState;
+  if(inf.currentTime!=null){ytInfo.t=+inf.currentTime;ytInfo.at=performance.now()}
+  if(inf.duration)ytInfo.d=+inf.duration;
+});
+function ytFrame(){return document.querySelector('#ytbox iframe')}
+function ytCmd(f,a=[]){const fr=ytFrame();if(fr&&fr.contentWindow)fr.contentWindow.postMessage(JSON.stringify({event:'command',func:f,args:a,id:'gv',channel:'widget'}),'*')}
+setInterval(()=>{if(!isYT)return;const fr=ytFrame();if(fr&&fr.contentWindow&&(!ytInfo.at||performance.now()-ytInfo.at>3000))fr.contentWindow.postMessage(JSON.stringify({event:'listening',id:'gv',channel:'widget'}),'*')},1000);
+function apiOk(){try{return !!ytP&&typeof ytP.getPlayerState==='function'&&typeof ytP.getPlayerState()==='number'}catch{return false}}
+function ytShim(){
+  if(!ytP||ytP.__shim)return;
+  ytP.__shim=true;
+  ytP.getPlayerState=()=>ytInfo.st;
+  ytP.getCurrentTime=()=>ytInfo.t+(ytInfo.st===1&&ytInfo.at?(performance.now()-ytInfo.at)/1000:0);
+  ytP.getDuration=()=>ytInfo.d||0;
+  ytP.playVideo=()=>ytCmd('playVideo');ytP.pauseVideo=()=>ytCmd('pauseVideo');
+  ytP.seekTo=(t,a)=>ytCmd('seekTo',[t,a]);ytP.setVolume=v=>ytCmd('setVolume',[v]);
+}
+(function loop(){try{tick()}catch(e){lastErr=String(e&&e.message||e)}requestAnimationFrame(loop)})();
 
 // ---------- toggles ----------
 function toggle(id,key,label){$(id).addEventListener('click',()=>{opt[key]=!opt[key];$(id).setAttribute('aria-pressed',opt[key]);$(id).textContent=label(opt[key]);if(key==='dub'&&!opt[key])stopDub();tick(true)})}
@@ -422,7 +452,7 @@ function loadYTApi(){
 function closeYT(){if(ytP){try{ytP.destroy()}catch{}ytP=null}$('ytbox').innerHTML='<div id="yt" style="width:100%;height:100%"></div>';$('ytbox').classList.add('hidden');isYT=false;ytReady=false;show($('dbg'),'')}
 async function openYT(id){
   pause();closeYT();hasVid=false;vid.removeAttribute('src');vid.classList.add('hidden');
-  $('ph').classList.add('hidden');$('ytbox').classList.remove('hidden');isYT=true;
+  $('ph').classList.add('hidden');$('ytbox').classList.remove('hidden');isYT=true;ytReady=false;ytInfo.st=-1;ytInfo.t=0;ytInfo.at=0;ytInfo.d=0;lastErr='';
   show($('urlMsg'),'Đang mở video YouTube…');status('Đang mở YouTube');
   try{await loadYTApi()}catch(e){show($('urlMsg'),e.message);return}
   ytP=new YT.Player('yt',{videoId:id,playerVars:{playsinline:1,rel:0,modestbranding:1,controls:1,cc_load_policy:0,origin:location.origin},
@@ -588,6 +618,7 @@ async function autoCaptions(id){
     }
     throw new Error('none');
   }catch(e){
+    if(e&&e.message&&e.message!=='none')diag.push('lỗi: '+e.message);
     show($('urlMsg'),'Video đã mở nhưng không lấy được lời thoại (video không có phụ đề, hoặc YouTube chặn). Hãy dán bản chép lời ở bước 2 rồi bấm ▶. [Chi tiết: '+diag.join(' · ')+']');status('Chưa có lời thoại');
   }
 }
