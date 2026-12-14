@@ -171,11 +171,23 @@ details summary{cursor:pointer;font-weight:700;min-height:44px;display:flex;alig
    <div class="fld"><label for="rate">Tốc độ đọc <output id="rateO">1.0×</output></label><input type="range" id="rate" min="0.7" max="1.5" step="0.05" value="1"></div>
    <div class="fld"><label for="duck">Âm lượng tiếng gốc khi lồng <output id="duckO">15%</output></label><input type="range" id="duck" min="0" max="100" step="5" value="15"></div>
    <div class="fld"><label for="lead">Đọc sớm hơn <output id="leadO">0.0 s</output></label><input type="range" id="lead" min="0" max="1.5" step="0.1" value="0"></div>
+   <div class="fld"><label for="pitch">Cao độ giọng (giọng Android) <output id="pitchO">1.0</output></label><input type="range" id="pitch" min="0.6" max="1.6" step="0.05" value="1"></div>
+   <div class="fld"><label for="dvol">Âm lượng giọng lồng <output id="dvolO">100%</output></label><input type="range" id="dvol" min="30" max="100" step="5" value="100"></div>
+   <div class="fld"><label for="nvoice">Giọng Android</label><select id="nvoice"><option value="-1">Mặc định của máy</option></select></div>
   </div>
   <details class="note" id="gemBox" style="margin-top:14px"><summary><b>Giọng Gemini AI</b> (mượt, tự nhiên – cần API key)</summary>
    <div class="grid2" style="margin-top:10px">
     <div class="fld"><label for="gemKey">Gemini API key</label><input type="password" id="gemKey" autocomplete="off" placeholder="Dán key từ Google AI Studio" style="width:100%;min-height:44px;border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:0 12px;font-size:16px"></div>
     <div class="fld"><label for="gemVoice">Giọng</label><select id="gemVoice"></select></div>
+    <div class="fld"><label for="gemStyle">Phong cách đọc</label><select id="gemStyle">
+      <option value="lồng tiếng tự nhiên, rõ ràng, nhịp đều, liền mạch">Tự nhiên (mặc định)</option>
+      <option value="giọng trầm ấm, chậm rãi, truyền cảm như phim tài liệu">Trầm ấm – phim tài liệu</option>
+      <option value="giọng vui tươi, năng động, thân thiện như reviewer công nghệ">Vui tươi – review</option>
+      <option value="giọng phát thanh viên tin tức, dứt khoát, rõ chữ">Đọc tin tức</option>
+      <option value="giọng kể chuyện nhẹ nhàng, có cảm xúc">Kể chuyện</option>
+      <option value="giọng nói chuyện thân mật, tự nhiên như người thật đang nói">Trò chuyện thân mật</option>
+      <option value="custom">Tự viết…</option></select>
+      <input id="gemStyleTx" class="hidden" placeholder="VD: giọng nữ miền Nam, nhẹ nhàng" style="margin-top:8px;width:100%;min-height:44px;border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:0 12px;font-size:16px"></div>
     <div class="fld"><label for="gemModel">Mẫu</label><select id="gemModel"><option value="gemini-3.8-flash-lite-tts">Flash-Lite (nhanh, rẻ)</option><option value="gemini-3.8-flash-tts">Flash (hay hơn, chậm hơn)</option></select></div>
    </div>
    <p style="margin:8px 0 0">Key chỉ lưu trên điện thoại này. App tạo trước giọng cho vài câu sắp tới để đọc liền mạch; nếu Gemini lỗi hoặc hết lượt, app tạm dùng giọng Android.</p>
@@ -306,7 +318,16 @@ Câu cần dịch: ${JSON.stringify(items)}`;
 const synth=window.speechSynthesis;
 // APK (Capacitor): dùng bộ đọc giọng nói của Android
 const CAP=window.Capacitor,NATIVE=!!(CAP&&CAP.isNativePlatform&&CAP.isNativePlatform());
-const nativeTTS=NATIVE?(()=>{const P=(CAP.Plugins&&CAP.Plugins.TextToSpeech)||CAP.registerPlugin('TextToSpeech');return{native:true,speak:(text,{rate})=>P.speak({text,lang:LANGS[lang].bcp,rate,pitch:1,volume:1,category:'playback'}),stop:()=>P.stop()}})():null;
+const TTSP=NATIVE?((CAP.Plugins&&CAP.Plugins.TextToSpeech)||CAP.registerPlugin('TextToSpeech')):null;
+const nativeTTS=NATIVE?{native:true,speak:(text,{rate})=>{const o={text,lang:LANGS[lang].bcp,rate,pitch:+$('pitch').value,volume:+$('dvol').value/100,category:'playback'};const vi=+$('nvoice').value;if(vi>=0)o.voice=vi;return TTSP.speak(o)},stop:()=>TTSP.stop()}:null;
+async function loadNativeVoices(){
+  if(!TTSP)return;let vs=[];try{vs=((await TTSP.getSupportedVoices())||{}).voices||[]}catch{}
+  const sel=$('nvoice'),prev=lsGet('nvoice')||sel.value;
+  const mine=vs.map((v,i)=>({i,n:v.name||v.voiceURI||('Giọng '+i),l:(v.lang||'').toLowerCase()})).filter(v=>v.l.startsWith(lang));
+  sel.innerHTML='<option value="-1">Mặc định của máy</option>'+mine.map(v=>`<option value="${v.i}">${esc(v.n.replace(/^[a-z]{2}-[a-z]{2}-x-/i,'').replace(/-network$/,' · chất lượng cao (cần mạng)').replace(/-local$/,' · ngoại tuyến'))}</option>`).join('');
+  if([...sel.options].some(o=>o.value===prev))sel.value=prev;
+  if(!mine.length)sel.innerHTML='<option value="-1">Mặc định của máy (chưa thấy giọng '+esc(LANGS[lang].name)+' riêng)</option>';
+}
 const ttsName=()=>tts&&tts.native?'Giọng Android':'Giọng Claude (AI)';
 function voiceFor(){if(!synth)return null;const vs=synth.getVoices(),b=LANGS[lang].bcp;return vs.find(v=>v.lang.replace('_','-')===b)||vs.find(v=>v.lang.toLowerCase().startsWith(lang))}
 function fillEngines(){
@@ -324,7 +345,7 @@ if(synth){synth.onvoiceschanged=fillEngines}
 
 // ---------- Gemini TTS ----------
 const lsGet=k=>{try{return localStorage.getItem(k)||''}catch{return ''}},lsSet=(k,v)=>{try{localStorage.setItem(k,v)}catch{}};
-const GEM={key:lsGet('gemKey'),voice:lsGet('gemVoice')||'Kore',model:lsGet('gemModel')||'gemini-3.8-flash-lite-tts',justSet:false};
+const GEM={style:lsGet('gemStyle')||'lồng tiếng tự nhiên, rõ ràng, nhịp đều, liền mạch',key:lsGet('gemKey'),voice:lsGet('gemVoice')||'Kore',model:lsGet('gemModel')||'gemini-3.8-flash-lite-tts',justSet:false};
 const GVOICES=['Kore','Aoede','Leda','Despina','Sulafat','Achernar','Vindemiatrix','Charon','Puck','Orus','Iapetus','Algieba','Schedar','Sadaltager','Achird','Gacrux'];
 const gemCache=new Map();let gemBusy=0,gemPfAt=0,dubTok=0;const gemAudio=new Audio();
 function b64ToBlobUrl(b64,type){const bin=atob(b64),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return URL.createObjectURL(new Blob([u],{type}))}
@@ -334,12 +355,12 @@ async function gemPost(body){
   const r=await fetch(url,{method:'POST',headers:hd,body:JSON.stringify(body)});return {status:r.status,j:await r.json().catch(()=>({}))};
 }
 function gemSynth(text){
-  const ck=GEM.model+'|'+GEM.voice+'|'+text;
+  const ck=GEM.model+'|'+GEM.voice+'|'+GEM.style+'|'+text;
   if(gemCache.has(ck))return gemCache.get(ck);
   const p=(async()=>{
     gemBusy++;
     try{
-      const body={model:GEM.model,input:[{type:'user_input',content:[{type:'text',text,annotations:[{type:'speech_metadata',style:'lồng tiếng tự nhiên, rõ ràng, nhịp đều, liền mạch'}]}]}],response_format:{type:'audio'},generation_config:{speech_config:[{voice:GEM.voice}]}};
+      const body={model:GEM.model,input:[{type:'user_input',content:[{type:'text',text,annotations:[{type:'speech_metadata',style:GEM.style}]}]}],response_format:{type:'audio'},generation_config:{speech_config:[{voice:GEM.voice}]}};
       const {status,j}=await gemPost(body);
       if(status>=400||!j||j.error)throw new Error((j&&j.error&&(j.error.message||j.error.status))||('HTTP '+status));
       let data=null,mime='audio/wav';
@@ -362,7 +383,7 @@ function gemPrefetch(){
   const n=performance.now();if(n-gemPfAt<400)return;gemPfAt=n;
   const t=now();let q=0;
   for(let k=0;k<cues.length&&q<5;k++){const c=cues[k];if(c.e<t||spoken.has(k))continue;q++;
-    const tx=c.v||c.o;if(!tx)continue;const ck=GEM.model+'|'+GEM.voice+'|'+tx;
+    const tx=c.v||c.o;if(!tx)continue;const ck=GEM.model+'|'+GEM.voice+'|'+GEM.style+'|'+tx;
     if(!gemCache.has(ck)){if(gemBusy>=2)break;gemSynth(tx).catch(e=>{ttsErr='Gemini: '+(e&&e.message||e)})}}
 }
 function speakDub(text,slot){
@@ -374,7 +395,7 @@ function speakDub(text,slot){
       if(tok!==dubTok)return;
       gemAudio.onloadedmetadata=()=>{const d=gemAudio.duration||0;gemAudio.playbackRate=Math.min(1.6,Math.max(base,d&&slot?d/Math.max(slot,.8):base));};
       gemAudio.onended=end;gemAudio.onerror=()=>{ttsErr='Gemini: không phát được âm thanh';end()};
-      gemAudio.src=url;gemAudio.play().then(()=>{ttsErr=''},e=>{ttsErr='Gemini: '+(e&&e.message||e);end()});
+      gemAudio.volume=+$('dvol').value/100;gemAudio.src=url;gemAudio.play().then(()=>{ttsErr=''},e=>{ttsErr='Gemini: '+(e&&e.message||e);end()});
     },e=>{
       if(tok!==dubTok)return;ttsErr='Gemini: '+(e&&e.message||e);
       if(tts){const need=text.length/LANGS[lang].cps/base;tts.speak(text,{rate:Math.min(1.5,Math.max(base,base*need/Math.max(slot,.8)))}).then(end,end)}else end();
@@ -696,7 +717,7 @@ $('copy').addEventListener('click',async()=>{
   try{await navigator.clipboard.writeText(srt);show($('trMsg'),'Đã sao chép phụ đề .srt.')}catch{$('raw').value=srt;show($('trMsg'),'Không sao chép tự động được – phụ đề đã đặt vào ô ở bước 2, hãy chọn và sao chép.')}
 });
 $('lang').addEventListener('change',e=>{lang=e.target.value;if(isYT){const id=ytId($('url').value.trim());if(id)setTimeout(()=>autoCaptions(id))}$('trLang').textContent=LANGS[lang].name;cues.forEach(c=>c.v='');translated=false;spoken.clear();render();fillEngines();tick(true)});
-for(const [id,o,f] of [['rate','rateO',v=>(+v).toFixed(2).replace(/0$/,'')+'×'],['duck','duckO',v=>v+'%'],['lead','leadO',v=>(+v).toFixed(1)+' s']])
+for(const [id,o,f] of [['pitch','pitchO',v=>(+v).toFixed(2).replace(/0$/,'')],['dvol','dvolO',v=>v+'%'],['rate','rateO',v=>(+v).toFixed(2).replace(/0$/,'')+'×'],['duck','duckO',v=>v+'%'],['lead','leadO',v=>(+v).toFixed(1)+' s']])
   $(id).addEventListener('input',()=>{$(o).textContent=f($(id).value);if(id==='duck'&&speaking)duckOn()});
 $('test').addEventListener('click',()=>{const t={vi:'Xin chào, đây là giọng lồng tiếng của bạn.',en:'Hello, this is your dubbing voice.',zh:'你好，这是你的配音声音。',ja:'こんにちは、これはあなたの吹き替えの声です。',ko:'안녕하세요, 더빙 목소리입니다.',fr:'Bonjour, voici votre voix de doublage.'}[lang];if($('engine').value==='gem'){show($('vMsg'),'Đang tạo giọng Gemini…');gemSynth(t).then(()=>{show($('vMsg'),'');speakDub(t,4)},e=>show($('vMsg'),'Gemini lỗi: '+(e&&e.message||e)))}else speakDub(t,4)});
 
@@ -706,6 +727,12 @@ if(GEM.key)$('gemBox').open=false;
 $('gemKey').addEventListener('change',e=>{GEM.key=e.target.value.trim();lsSet('gemKey',GEM.key);GEM.justSet=!!GEM.key;fillEngines();show($('vMsg'),GEM.key?'Đã lưu Gemini API key. Bấm "Nghe thử giọng" để kiểm tra.':'')});
 $('gemVoice').addEventListener('change',e=>{GEM.voice=e.target.value;lsSet('gemVoice',GEM.voice);fillEngines();$('engine').value=GEM.key?'gem':$('engine').value});
 $('gemModel').addEventListener('change',e=>{GEM.model=e.target.value;lsSet('gemModel',GEM.model)});
+{const gs=$('gemStyle');if([...gs.options].some(o=>o.value===GEM.style))gs.value=GEM.style;else{gs.value='custom';$('gemStyleTx').classList.remove('hidden');$('gemStyleTx').value=GEM.style}
+ gs.addEventListener('change',()=>{const c=gs.value==='custom';$('gemStyleTx').classList.toggle('hidden',!c);if(!c){GEM.style=gs.value;lsSet('gemStyle',GEM.style)}else $('gemStyleTx').focus()});
+ $('gemStyleTx').addEventListener('change',e=>{const v=e.target.value.trim();if(v){GEM.style=v;lsSet('gemStyle',v)}});}
+for(const id of ['pitch','dvol','rate']){const v=lsGet(id);if(v){$(id).value=v;$(id).dispatchEvent(new Event('input'))}$(id).addEventListener('change',()=>lsSet(id,$(id).value))}
+$('nvoice').addEventListener('change',e=>lsSet('nvoice',e.target.value));
+loadNativeVoices();
 $('raw').value=SAMPLE;load(SAMPLE);fillEngines();
 (async()=>{try{sample=await claude.use('sample')}catch{}if(!sample)$('trDesc').textContent='Dịch AI chưa khả dụng ở chế độ xem này – hãy dùng phụ đề đã dịch sẵn.'})();
 (async()=>{if(nativeTTS){tts=nativeTTS;fillEngines();return}try{tts=await claude.use('tts')}catch{}fillEngines()})();
