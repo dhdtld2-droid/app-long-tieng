@@ -450,13 +450,24 @@ function arrAfter(txt,key){
     if(ch==='"')inS=true;else if(ch==='[')d++;else if(ch===']'&&--d===0){try{return JSON.parse(txt.slice(j,k+1))}catch{return null}}}
   return null;
 }
-async function trackLists(id){
-  const out=[];
-  try{const h=await hget(`https://www.youtube.com/watch?v=${id}&hl=en`);const t=arrAfter(h,'"captionTracks":');if(t&&t.length)out.push(t)}catch{}
-  try{
-    const body=JSON.stringify({videoId:id,context:{client:{clientName:'ANDROID',clientVersion:'19.44.38',androidSdkVersion:30,hl:'en'}}});
-    const h=await hget('https://www.youtube.com/youtubei/v1/player?prettyPrint=false',{method:'POST',data:body,headers:{'Content-Type':'application/json','User-Agent':'com.google.android.youtube/19.44.38 (Linux; U; Android 11) gzip','X-YouTube-Client-Name':'3','X-YouTube-Client-Version':'19.44.38'}});
-    const t=arrAfter(h,'"captionTracks":');if(t&&t.length)out.push(t)}catch{}
+async function trackLists(id,diag=[]){
+  const out=[];let key='AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8';
+  try{const w=await hreq(`https://www.youtube.com/watch?v=${id}&hl=en`);const k=(w.text.match(/"INNERTUBE_API_KEY":"([^"]+)"/)||[])[1];if(k)key=k;
+    const t=arrAfter(w.text,'"captionTracks":');if(t&&t.length)out.push({src:'web',ts:t})}catch{}
+  const CL=[
+    ['android',{clientName:'ANDROID',clientVersion:'20.10.38',androidSdkVersion:34,osName:'Android',osVersion:'14',hl:'en',gl:'US'},'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip','3'],
+    ['ios',{clientName:'IOS',clientVersion:'20.10.4',deviceMake:'Apple',deviceModel:'iPhone16,2',osName:'iPhone',osVersion:'18.3.2.22D82',hl:'en',gl:'US'},'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)','5'],
+    ['tv',{clientName:'TVHTML5_SIMPLY_EMBEDDED_PLAYER',clientVersion:'2.0',hl:'en',gl:'US'},UA_WEB,'85'],
+    ['vr',{clientName:'ANDROID_VR',clientVersion:'1.62.27',androidSdkVersion:32,deviceMake:'Oculus',deviceModel:'Quest 3',osName:'Android',osVersion:'12L',hl:'en',gl:'US'},'com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip','28']];
+  for(const [n,client,ua,cn] of CL){
+    try{
+      const body={context:{client},videoId:id,contentCheckOk:true,racyCheckOk:true};
+      if(n==='tv')body.context.thirdParty={embedUrl:'https://www.youtube.com/'};
+      const r=await hreq('https://www.youtube.com/youtubei/v1/player?prettyPrint=false&key='+key,{method:'POST',data:JSON.stringify(body),headers:{'Content-Type':'application/json','User-Agent':ua,'X-YouTube-Client-Name':cn,'X-YouTube-Client-Version':client.clientVersion}});
+      const t=arrAfter(r.text,'"captionTracks":');diag.push(n+' '+r.status+'/'+(t?t.length:0));
+      if(t&&t.length)out.push({src:n,ts:t});
+    }catch(e){diag.push(n+' lỗi')}
+  }
   return out;
 }
 function pickTrack(ts){
@@ -550,23 +561,30 @@ async function autoCaptions(id){
       show($('urlMsg'),`Sẵn sàng: bấm ▶ ngay trên khung video YouTube để xem với lồng tiếng ${LANGS[lang].name}.`);status('Sẵn sàng lồng tiếng');
       return;
     }
-    const lists=await trackLists(id);diag.push('phụ đề cũ: '+lists.length+' danh sách');
-    for(const ts of lists){
-      const tr=pickTrack(ts);if(!tr||!tr.baseUrl)continue;
+    const lists=await trackLists(id,diag);
+    // ưu tiên nguồn ứng dụng (android/ios/tv/vr) vì link phụ đề web cần mã xác thực
+    lists.sort((a,b)=>(a.src==='web')-(b.src==='web'));
+    for(const L of lists){
+      const tr=pickTrack(L.ts);if(!tr||!tr.baseUrl)continue;
       const same=(tr.languageCode||'').startsWith(lang);
-      for(const fmtq of ['&fmt=json3','']){
-        const url=tr.baseUrl.replace(/&fmt=[^&]*/,'')+fmtq+(same?'':'&tlang='+lang);
-        let txt='';try{txt=await hget(url)}catch{}
-        if(!txt||txt.length<20)continue;
-        let c=[];try{c=parseCaps(txt)}catch{}
-        if(!c.length)continue;
-        cues=c.map(x=>({...x,v:x.o}));translated=true;spoken.clear();
-        $('raw').value='';$('cueInfo').textContent=`Đã lấy ${cues.length} câu lời thoại ${same?'':'(YouTube tự dịch) '}sang ${LANGS[lang].name}.`;
-        if(opt.sub){opt.sub=false;$('tSub').setAttribute('aria-pressed','false');$('tSub').textContent='Phụ đề: Tắt'}
-        render();{const t=now();spoken=new Set(cues.map((c,i)=>c.s<t-.05?i:-1).filter(i=>i>=0))}tick(true);
-        show($('urlMsg'),`Sẵn sàng: bấm ▶ ngay trên khung video YouTube để xem với lồng tiếng ${LANGS[lang].name}.`);status('Sẵn sàng lồng tiếng');
-        return;
+      const base=tr.baseUrl.replace(/&fmt=[^&]*/,'');
+      const tries=same?[[base+'&fmt=json3',0],[base,0]]:[[base+'&fmt=json3&tlang='+lang,0],[base+'&fmt=json3',1],[base+'&tlang='+lang,0],[base,1]];
+      let got=null;
+      for(const [url,needMT] of tries){
+        let txt='';try{txt=(await hreq(url,{headers:L.src==='web'?{}:{'User-Agent':'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip'}})).text}catch{}
+        let c=[];if(txt&&txt.length>20){try{c=parseCaps(txt)}catch{}}
+        diag.push(L.src+':'+(txt?txt.length:0)+'b/'+c.length);
+        if(c.length){got={c,needMT};break}
       }
+      if(!got)continue;
+      cues=got.c.map(x=>({...x,v:got.needMT?'':x.o}));
+      if(got.needMT){show($('urlMsg'),`Đã lấy ${cues.length} câu lời thoại, đang dịch sang ${LANGS[lang].name}…`);status('Đang dịch');try{await mtTranslate(cues)}catch{}cues.forEach(x=>{if(!x.v)x.v=x.o})}
+      translated=true;spoken.clear();
+      $('raw').value='';$('cueInfo').textContent=`Đã lấy ${cues.length} câu lời thoại (${L.src}) sang ${LANGS[lang].name}.`;
+      if(opt.sub){opt.sub=false;$('tSub').setAttribute('aria-pressed','false');$('tSub').textContent='Phụ đề: Tắt'}
+      render();{const t=now();spoken=new Set(cues.map((c,i)=>c.s<t-.05?i:-1).filter(i=>i>=0))}tick(true);
+      show($('urlMsg'),`Sẵn sàng: bấm ▶ ngay trên khung video YouTube để xem với lồng tiếng ${LANGS[lang].name}.`);status('Sẵn sàng lồng tiếng');
+      return;
     }
     throw new Error('none');
   }catch(e){
