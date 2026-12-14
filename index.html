@@ -474,6 +474,9 @@ function parseCaps(txt){
       const du=n.getAttribute('dur')!=null?+n.getAttribute('dur'):n.getAttribute('d')!=null?+n.getAttribute('d')/1000:2;
       const tx=(n.textContent||'').replace(/\s+/g,' ').trim();if(tx&&!isNaN(s0))raw.push({s:s0,e:s0+du,o:tx})}
   }
+  return mergeCaps(raw);
+}
+function mergeCaps(raw){
   raw.sort((a,b)=>a.s-b.s);
   // gộp các dòng ngắn thành câu đọc tự nhiên
   const out=[];let cur=null;
@@ -484,11 +487,70 @@ function parseCaps(txt){
   out.forEach((c,i)=>{if(i<out.length-1)c.e=Math.min(c.e,Math.max(c.s+.5,out[i+1].s))});
   return out;
 }
+
+async function hreq(url,opts={}){
+  const r=await HTTP.request({url,method:opts.method||'GET',headers:{'User-Agent':UA_WEB,'Accept-Language':'en-US,en;q=0.9',...(opts.headers||{})},data:opts.data,responseType:'text'});
+  return {status:r.status,text:typeof r.data==='string'?r.data:JSON.stringify(r.data)};
+}
+// Cách 1: API "bản chép lời" của YouTube (giống nút Hiện bản chép lời)
+async function getTranscript(id,diag){
+  const w=await hreq(`https://www.youtube.com/watch?v=${id}&hl=en`);
+  diag.push('trang '+w.status);
+  const h=w.text;
+  const pm=h.match(/"getTranscriptEndpoint":\{"params":"([^"]+)"/);
+  if(!pm){diag.push('không có nút chép lời');return []}
+  const cv=(h.match(/"INNERTUBE_CONTEXT_CLIENT_VERSION":"([^"]+)"/)||[])[1]||'2.20251201.00.00';
+  const vd=(h.match(/"VISITOR_DATA":"([^"]+)"/)||[])[1]||'';
+  const client={clientName:'WEB',clientVersion:cv,hl:'en',gl:'US'};if(vd)client.visitorData=vd;
+  const hd={'Content-Type':'application/json','Origin':'https://www.youtube.com','Referer':`https://www.youtube.com/watch?v=${id}`,'X-YouTube-Client-Name':'1','X-YouTube-Client-Version':cv};
+  if(vd)hd['X-Goog-Visitor-Id']=vd;
+  const r=await hreq('https://www.youtube.com/youtubei/v1/get_transcript?prettyPrint=false',{method:'POST',data:JSON.stringify({context:{client},params:pm[1]}),headers:hd});
+  diag.push('chép lời '+r.status);
+  let j;try{j=JSON.parse(r.text)}catch{diag.push('dữ liệu lạ');return []}
+  const raw=[];
+  (function walk(o){if(!o||typeof o!=='object')return;
+    const g=o.transcriptSegmentRenderer;
+    if(g){const tx=((g.snippet&&g.snippet.runs)||[]).map(x=>x.text||'').join('').replace(/\s+/g,' ').trim();
+      const s0=+g.startMs/1000,e0=+g.endMs/1000;if(tx&&!isNaN(s0)&&!/^\[.*\]$/.test(tx))raw.push({s:s0,e:isNaN(e0)?s0+2:e0,o:tx});return}
+    for(const k in o)walk(o[k])})(j);
+  diag.push(raw.length+' dòng');
+  return raw.length?mergeCaps(raw):[];
+}
+// Dịch máy (Google Dịch) – dùng khi lời thoại không phải tiếng đích
+async function gtx(text){
+  const r=await hreq('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl='+encodeURIComponent(lang)+'&dt=t&q='+encodeURIComponent(text));
+  const j=JSON.parse(r.text);return (j[0]||[]).map(x=>x[0]||'').join('');
+}
+async function mtTranslate(list){
+  const N=list.length;let k=0;
+  while(k<N){
+    let end=k,len=0;while(end<N&&len+list[end].o.length<1500&&end-k<40){len+=list[end].o.length+1;end++}
+    if(end===k)end=k+1;
+    const part=list.slice(k,end);let ok=false;
+    try{const out=(await gtx(part.map(c=>c.o.replace(/\n/g,' ')).join('\n'))).split('\n').map(x=>x.trim());
+      if(out.length===part.length){part.forEach((c,i)=>c.v=out[i]);ok=true}}catch{}
+    if(!ok)for(const c of part){try{c.v=(await gtx(c.o)).trim()}catch{c.v=c.o}}
+    k=end;$('cueInfo').textContent=`Đang dịch lời thoại… ${k}/${N}`;
+  }
+}
 async function autoCaptions(id){
   if(!HTTP){show($('urlMsg'),'Video đã mở. Ở chế độ xem này app không tự lấy được lời thoại – hãy dán bản chép lời ở bước 2, hoặc dùng app APK trên điện thoại.');return}
   show($('urlMsg'),'Đang lấy lời thoại của video…');status('Đang lấy lời thoại');
+  const diag=[];
   try{
-    const lists=await trackLists(id);
+    let c=[];try{c=await getTranscript(id,diag)}catch(e){diag.push('lỗi chép lời: '+(e&&e.message||e))}
+    if(c.length){
+      cues=c.map(x=>({...x,v:''}));
+      show($('urlMsg'),`Đã lấy ${c.length} câu lời thoại, đang dịch sang ${LANGS[lang].name}…`);status('Đang dịch');
+      try{await mtTranslate(cues)}catch(e){diag.push('lỗi dịch')}
+      cues.forEach(x=>{if(!x.v)x.v=x.o});translated=true;spoken.clear();
+      $('raw').value='';$('cueInfo').textContent=`Đã lấy và dịch ${cues.length} câu lời thoại sang ${LANGS[lang].name}.`;
+      if(opt.sub){opt.sub=false;$('tSub').setAttribute('aria-pressed','false');$('tSub').textContent='Phụ đề: Tắt'}
+      render();{const t=now();spoken=new Set(cues.map((c,i)=>c.s<t-.05?i:-1).filter(i=>i>=0))}tick(true);
+      show($('urlMsg'),`Sẵn sàng: bấm ▶ ngay trên khung video YouTube để xem với lồng tiếng ${LANGS[lang].name}.`);status('Sẵn sàng lồng tiếng');
+      return;
+    }
+    const lists=await trackLists(id);diag.push('phụ đề cũ: '+lists.length+' danh sách');
     for(const ts of lists){
       const tr=pickTrack(ts);if(!tr||!tr.baseUrl)continue;
       const same=(tr.languageCode||'').startsWith(lang);
@@ -508,7 +570,7 @@ async function autoCaptions(id){
     }
     throw new Error('none');
   }catch(e){
-    show($('urlMsg'),'Video đã mở nhưng không lấy được lời thoại (video không có phụ đề, hoặc YouTube chặn). Hãy dán bản chép lời ở bước 2 rồi bấm ▶.');status('Chưa có lời thoại');
+    show($('urlMsg'),'Video đã mở nhưng không lấy được lời thoại (video không có phụ đề, hoặc YouTube chặn). Hãy dán bản chép lời ở bước 2 rồi bấm ▶. [Chi tiết: '+diag.join(' · ')+']');status('Chưa có lời thoại');
   }
 }
 $('tr').addEventListener('click',translate);
